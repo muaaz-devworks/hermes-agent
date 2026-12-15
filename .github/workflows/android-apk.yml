@@ -104,7 +104,7 @@ jobs:
           PYDANTIC_CORE_VER=$(grep -E '^pydantic-core==' android/app/requirements-android.txt | cut -d= -f3)
           JITER_VER=$(grep -E '^jiter==' android/app/requirements-android.txt | cut -d= -f3)
 
-          pip download --no-deps --no-binary :all: -d /tmp/sdist-src \
+          pip download --no-deps --no-binary :all: --no-build-isolation -d /tmp/sdist-src \
             "pydantic-core==${PYDANTIC_CORE_VER}" \
             "jiter==${JITER_VER}"
 
@@ -120,7 +120,7 @@ jobs:
             local TARGET_DIR="/tmp/chaquo-target-${ABI}"
             mkdir -p "$TARGET_DIR"
             curl -fsSL \
-              "https://repo1.maven.org/maven2/com/chaquo/python/target/3.13.16-0/target-3.13.16-0-${ABI}.zip" \
+              "https://maven-central.storage-download.googleapis.com/maven2/com/chaquo/python/target/3.13.16-0/target-3.13.16-0-${ABI}.zip" \
               -o "/tmp/chaquo-target-${ABI}.zip"
             unzip -q -o "/tmp/chaquo-target-${ABI}.zip" -d "$TARGET_DIR"
 
