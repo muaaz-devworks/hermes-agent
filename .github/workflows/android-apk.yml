@@ -1,0 +1,216 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: Target ABI list (e.g. arm64-v8a or arm64-v8a,x86_64)
+        required: false
+        default: arm64-v8a
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build On-Device Android APK (${{ inputs.abi || 'arm64-v8a' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      ANDROID_API_LEVEL: 24
+      NDK_VERSION: 27.2.12479018
+      ABIS: ${{ inputs.abi || 'arm64-v8a' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read pinned Node and pnpm versions
+        id: toolchain
+        run: |
+          NODE_VER=$(cat .nvmrc 2>/dev/null || echo "22")
+          PNPM_VER=$(node -e "console.log(require('./pm/lock.json').packages.pnpm.version)" 2>/dev/null || echo "10")
+          echo "node_version=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
+          echo "pnpm_version=$PNPM_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.toolchain.outputs.node_version }}
+
+      - name: Install pinned pnpm
+        run: npm install -g "pnpm@${{ steps.toolchain.outputs.pnpm_version }}"
+
+      - name: Build Web UI bundle
+        run: |
+          pnpm install --frozen-lockfile --filter "{./web}..."
+          pnpm --dir web run build
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platforms and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;${NDK_VERSION}"
+
+      - name: Set up Rust for Android cross-compilation
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache cross-compiled Android Python wheels
+        id: wheel-cache
+        uses: actions/cache@v4
+        with:
+          path: android/app/wheels
+          key: android-wheels-cp313-${{ env.ABIS }}-${{ hashFiles('android/app/requirements-android.txt') }}
+
+      - name: Cross-compile Rust Python wheels (pydantic-core, jiter)
+        if: steps.wheel-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip maturin wheel packaging
+          mkdir -p android/app/wheels /tmp/sdist-src
+
+          PYDANTIC_CORE_VER=$(grep -E '^pydantic-core==' android/app/requirements-android.txt | cut -d= -f3)
+          JITER_VER=$(grep -E '^jiter==' android/app/requirements-android.txt | cut -d= -f3)
+
+          pip download --no-deps --no-binary :all: -d /tmp/sdist-src \
+            "pydantic-core==${PYDANTIC_CORE_VER}" \
+            "jiter==${JITER_VER}"
+
+          NDK_TOOLCHAIN="${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64"
+          export PYO3_CROSS_PYTHON_VERSION="3.13"
+
+          build_for_abi() {
+            local ABI="$1"
+            local RUST_TARGET="$2"
+            local CLANG_PREFIX="$3"
+            local WHEEL_PLAT="$4"
+
+            local TARGET_DIR="/tmp/chaquo-target-${ABI}"
+            mkdir -p "$TARGET_DIR"
+            curl -fsSL \
+              "https://repo1.maven.org/maven2/com/chaquo/python/target/3.13.16-0/target-3.13.16-0-${ABI}.zip" \
+              -o "/tmp/chaquo-target-${ABI}.zip"
+            unzip -q -o "/tmp/chaquo-target-${ABI}.zip" -d "$TARGET_DIR"
+
+            local LIB_DIR
+            LIB_DIR=$(dirname "$(find "$TARGET_DIR" -name 'libpython3.13.so' | head -n1)")
+            local INC_DIR
+            INC_DIR=$(dirname "$(find "$TARGET_DIR" -name 'Python.h' | head -n1)")
+
+            export PYO3_CROSS_LIB_DIR="$LIB_DIR"
+            export PYO3_CROSS_INCLUDE_DIR="$INC_DIR"
+            export CC="${NDK_TOOLCHAIN}/bin/${CLANG_PREFIX}${ANDROID_API_LEVEL}-clang"
+            export CXX="${NDK_TOOLCHAIN}/bin/${CLANG_PREFIX}${ANDROID_API_LEVEL}-clang++"
+            export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
+            local RUST_ENV="${RUST_TARGET//-/_}"
+            export "CARGO_TARGET_${RUST_ENV^^}_LINKER=${CC}"
+            export RUSTFLAGS="-L ${LIB_DIR} -lpython3.13"
+
+            for archive in /tmp/sdist-src/*.tar.gz; do
+              local extract_dir
+              extract_dir=$(mktemp -d)
+              tar -xzf "$archive" -C "$extract_dir"
+              local pkg_dir
+              pkg_dir=$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)
+              (
+                cd "$pkg_dir"
+                maturin build --release \
+                  --target "$RUST_TARGET" \
+                  --interpreter python3.13 \
+                  --out /tmp/built-wheels
+              )
+              rm -rf "$extract_dir"
+            done
+
+            for whl in /tmp/built-wheels/*.whl; do
+              [ -f "$whl" ] || continue
+              if [[ "$whl" != *"android"* ]]; then
+                wheel tags --platform-tag "$WHEEL_PLAT" --remove "$whl"
+              fi
+            done
+            mv /tmp/built-wheels/*.whl android/app/wheels/
+          }
+
+          mkdir -p /tmp/built-wheels
+          IFS=',' read -ra ABI_LIST <<< "$ABIS"
+          for abi in "${ABI_LIST[@]}"; do
+            case "$abi" in
+              arm64-v8a)
+                build_for_abi "arm64-v8a" "aarch64-linux-android" "aarch64-linux-android" "android_24_arm64_v8a"
+                ;;
+              x86_64)
+                build_for_abi "x86_64" "x86_64-linux-android" "x86_64-linux-android" "android_24_x86_64"
+                ;;
+              *)
+                echo "Unsupported ABI: $abi" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          ls -lh android/app/wheels/
+
+      - name: Stage Hermes Python modules and web assets
+        run: python android/scripts/stage_python_sources.py
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          gradle assembleDebug \
+            --no-daemon \
+            -PhermesAbi="${{ env.ABIS }}" \
+            -Pchaquopy.buildPython="$(which python3.13)"
+
+      - name: Prepare direct APK filename
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk hermes-agent-android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-agent-android
+          path: hermes-agent-android.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with direct APK download link
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'android-latest' }}
+          name: Hermes Agent Android APK
+          body: |
+            Direct on-device Android APK built from `${{ github.sha }}` (ABI: `${{ env.ABIS }}`).
+            Includes the embedded Python 3.13 Hermes runtime and built-in React Web Panel.
+          files: hermes-agent-android.apk
+          make_latest: true
