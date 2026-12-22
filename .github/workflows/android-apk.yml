@@ -6,7 +6,7 @@ on:
       abi:
         description: Target ABI list (e.g. arm64-v8a or arm64-v8a,x86_64)
         required: false
-        default: arm64-v8a
+        default: arm64-v8a,x86_64
         type: string
   schedule:
     - cron: '0 3 * * *'
@@ -35,14 +35,14 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build On-Device Android APK (${{ inputs.abi || 'arm64-v8a' }})
+    name: Build On-Device Android APK (${{ inputs.abi || 'arm64-v8a,x86_64' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     env:
       ANDROID_API_LEVEL: 24
       NDK_VERSION: 27.2.12479018
-      ABIS: ${{ inputs.abi || 'arm64-v8a' }}
+      ABIS: ${{ inputs.abi || 'arm64-v8a,x86_64' }}
 
     steps:
       - name: Checkout repository
