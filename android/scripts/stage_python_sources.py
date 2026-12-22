@@ -18,6 +18,7 @@ PYTHON_PACKAGES = [
     "hermes_agent",
     "hermes_cli",
     "hermes_platform",
+    "pm",
     "plugins",
     "providers",
     "tools",
@@ -57,6 +58,11 @@ def main() -> None:
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(src, dst, ignore=_ignore)
+
+    # update_channel imports these modules during Android startup.
+    for module in ("pm/environments.py", "pm/paths.py"):
+        if not (ANDROID_PY / module).is_file():
+            raise FileNotFoundError(f"Missing Android startup dependency: {module}")
 
     # Stage built web dashboard into Android assets/web_dist.
     web_dist = ROOT / "hermes_cli" / "web_dist"
