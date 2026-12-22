@@ -11,7 +11,7 @@ jobs:
       - name: Verify published APK
         run: |
           curl -fsSL https://github.com/muaaz-devworks/hermes-agent/releases/download/android-latest/hermes-agent-android.apk -o hermes.apk
-          echo 'b4bdc2d6bf6b3faf05cfbcb3849080c1a4632042bbf4523a084a954f74e19e4a  hermes.apk' | sha256sum -c -
+          echo '36412100f05185692e799c8b2526c2c4e0d8427255a1487108d695771f04b357  hermes.apk' | sha256sum -c -
       - name: Boot Google Play Android 14 and test Hermes
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
@@ -27,7 +27,7 @@ jobs:
           test -f "$ANDROID_AVD_HOME/hermes.ini"
           adb start-server
           test -f "$HOME/.android/adbkey.pub"
-          emulator -avd hermes -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >boot.log 2>&1 &
+          emulator -avd hermes -cores 4 -memory 4096 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >boot.log 2>&1 &
           timeout 120 adb wait-for-device || { tail boot.log; exit 1; }
           for i in {1..150}; do
             if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
@@ -36,57 +36,35 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
           adb shell input keyevent 82
           adb shell settings get global verifier_verify_adb_installs
+          # Let Android finish first-boot provisioning before installing the app.
+          sleep 45
           timeout 120 adb install -g hermes.apk || { adb logcat -d | grep -Ei 'Finsky.*verif|VerifyApps|PlayProtect' | tail -30; exit 1; }
           pkg=com.nousresearch.hermes
-          start=$SECONDS
-          adb shell am start -W -n "$pkg/.MainActivity"
+          adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi=|versionName=|versionCode='
           adb forward tcp:19119 tcp:9119
-          for i in {1..300}; do
-            if curl -fs --max-time 3 http://localhost:19119/ -o page.html; then break; fi
-            sleep 2
+          adb logcat -c
+          # Measure the first launch on this fresh AVD. No WebView or app warmup.
+          start=$(date +%s%3N)
+          adb shell am start -W -n "$pkg/.MainActivity"
+          for i in {1..360}; do
+            if curl -fs --max-time 2 http://localhost:19119/ -o page.html && grep -q 'Hermes Agent' page.html; then break; fi
+            sleep 0.25
           done
-          echo "Server check at $((SECONDS-start))s"
-          for i in {1..15}; do
-            sleep 4
-            adb shell uiautomator dump /sdcard/ui.xml || continue
-            if adb shell cat /sdcard/ui.xml | grep -q android.webkit.WebView; then break; fi
+          echo "Dashboard HTTP ms: $(($(date +%s%3N)-start))"
+          for i in {1..12}; do
+            adb exec-out uiautomator dump /dev/tty > ui.xml || continue
+            if grep -q 'android.webkit.WebView' ui.xml && grep -Eqi 'Open navigation|Help improve Hermes|Close navigation|New chat' ui.xml; then break; fi
           done
-          sleep 10
-          adb shell uiautomator dump /sdcard/ui.xml
-          adb shell cat /sdcard/ui.xml | grep -oE 'text="[^"]+"' | head -30 || true
-          adb logcat -d | grep -Ei 'PlayProtect|VerifyApps|Finsky.*verif|AndroidRuntime.*FATAL|PyException|ModuleNotFoundError|Traceback' | tail -60 || true
+          elapsed=$(($(date +%s%3N)-start))
+          echo "Dashboard UI ms: $elapsed"
+          grep -oE 'text="[^"]+"' ui.xml | head -20 || true
+          adb logcat -d | grep -Ei 'HermesBoot|PyException|ModuleNotFoundError|AndroidRuntime.*FATAL EXCEPTION|VerifyApps:|Finsky.*nousresearch' | tail -30 || true
           adb shell pidof "$pkg"
           curl -fsS --max-time 5 http://localhost:19119/ -o page.html
           grep -i '<title' page.html
-          adb shell cat /sdcard/ui.xml > ui.xml
           grep -qi 'Reload' ui.xml
           grep -q 'android.webkit.WebView' ui.xml
+          grep -Eqi 'Open navigation|Help improve Hermes|Close navigation|New chat' ui.xml
           if grep -qi 'Hermes failed to start' ui.xml; then exit 1; fi
           if adb logcat -d | grep -E 'PyException|ModuleNotFoundError|AndroidRuntime.*FATAL EXCEPTION'; then exit 1; fi
-      - name: Inspect Play Protect status
-        if: always()
-        timeout-minutes: 4
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb shell am start -W -a com.google.android.gms.security.settings.GOOGLE_PLAY_PROTECT || true
-          sleep 5
-          if adb shell dumpsys window | grep 'mCurrentFocus' | grep -q nousresearch; then
-            adb shell am start -W -n com.android.vending/com.google.android.finsky.verifier.impl.VerifyAppsSettingsActivity || true
-            sleep 4
-          fi
-          adb shell uiautomator dump /sdcard/scan.xml
-          adb shell cat /sdcard/scan.xml > scan.xml
-          python3 - <<'PY'
-          import re, subprocess, xml.etree.ElementTree as ET
-          for node in ET.parse("scan.xml").iter("node"):
-              a=node.attrib
-              if a.get("text"): print(a["text"][:120])
-              if a.get("text")=="Scan" and "vending" in a.get("package",""):
-                  x,y,r,b=map(int,re.findall(r"\d+",a["bounds"]))
-                  subprocess.run(["adb","shell","input","tap",str((x+r)//2),str((y+b)//2)])
-                  break
-          PY
-          sleep 60
-          adb shell uiautomator dump /sdcard/result.xml
-          adb shell cat /sdcard/result.xml | grep -oE 'text="[^"]+"' | head -35 || true
-          adb logcat -d | grep -Ei 'VerifyApps|Finsky.*hermes|PlayProtect|harmful app' | tail -35 || true
+          test "$elapsed" -lt 30000
