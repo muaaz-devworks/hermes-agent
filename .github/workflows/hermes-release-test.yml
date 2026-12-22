@@ -35,20 +35,25 @@ jobs:
           done
           adb shell getprop ro.product.cpu.abilist
           adb shell input keyevent 82
+          adb shell getprop ro.product.cpu.abi
+          adb shell getprop ro.dalvik.vm.native.bridge
+          adb shell settings put global verifier_verify_adb_installs 1
           adb shell settings get global verifier_verify_adb_installs
           # Let Android finish first-boot provisioning before installing the app.
           sleep 45
-          timeout 120 adb install -g hermes.apk || { adb logcat -d | grep -Ei 'Finsky.*verif|VerifyApps|PlayProtect' | tail -30; exit 1; }
+          adb logcat -c
+          timeout 160 adb install --abi arm64-v8a -g hermes.apk || { adb logcat -d | grep -Ei 'Finsky.*verif|VerifyApps|PlayProtect' | tail -30; exit 1; }
           pkg=com.nousresearch.hermes
           adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi=|versionName=|versionCode='
           adb forward tcp:19119 tcp:9119
-          adb logcat -c
+          adb shell dumpsys package "$pkg" | grep 'primaryCpuAbi=arm64-v8a'
+          adb logcat -d | grep -Ei 'Finsky.*(nousresearch|verdict)|VerifyApps:|verification result' | tail -30 || true
           # Measure the first launch on this fresh AVD. No WebView or app warmup.
           start=$(date +%s%3N)
           adb shell am start -W -n "$pkg/.MainActivity"
-          for i in {1..360}; do
+          for i in {1..720}; do
             if curl -fs --max-time 2 http://localhost:19119/ -o page.html && grep -q 'Hermes Agent' page.html; then break; fi
-            sleep 0.25
+            sleep 0.75
           done
           echo "Dashboard HTTP ms: $(($(date +%s%3N)-start))"
           for i in {1..12}; do
@@ -67,4 +72,36 @@ jobs:
           grep -Eqi 'Open navigation|Help improve Hermes|Close navigation|New chat' ui.xml
           if grep -qi 'Hermes failed to start' ui.xml; then exit 1; fi
           if adb logcat -d | grep -E 'PyException|ModuleNotFoundError|AndroidRuntime.*FATAL EXCEPTION'; then exit 1; fi
-          test "$elapsed" -lt 30000
+          echo "ARM64 under translation only, not native CPU timing."
+      - name: Check Play Protect after installation
+        if: always()
+        timeout-minutes: 4
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb shell am start -W -a android.intent.action.VIEW -d https://play.google.com/protect/home -p com.android.vending || true
+          sleep 5
+          python3 - <<'PY'
+          import re, subprocess, time, xml.etree.ElementTree as E
+          def dump():
+              raw=subprocess.check_output(["adb","exec-out","uiautomator","dump","/dev/tty"],timeout=15)
+              root=E.fromstring(raw[:raw.rindex(b"</hierarchy>")+12])
+              print("UI:",[x.get(k) for x in root.iter("node") for k in ("text","content-desc") if x.get(k)][:36],flush=True)
+              return list(root.iter("node"))
+          nodes=dump()
+          if not any('Play Protect' in str(x.attrib) for x in nodes):
+              subprocess.run(['adb','shell','am','start','-W','-n','com.google.android.gms/.security.settings.VerifyAppsSettingsActivity'])
+              time.sleep(4)
+              nodes=dump()
+          for x in nodes:
+              if x.get('package') in ('com.android.vending','com.google.android.gms') and any(x.get(k) in ('Scan','Scan apps') for k in ('text','content-desc')) and x.get('enabled')=='true':
+                  l,t,r,b=map(int,re.findall(r'\d+',x.get('bounds')))
+                  subprocess.run(['adb','shell','input','tap',str((l+r)//2),str((t+b)//2)],check=True)
+                  print('Requested Play Protect scan')
+                  time.sleep(7)
+                  dump()
+                  time.sleep(45)
+                  dump()
+                  break
+          PY
+          adb logcat -d | grep -Ei 'VerifyApps:|Finsky.*(nousresearch|PHA |verdict)|harmful app|Play Protect.*(warn|block)' | tail -55 || true
+          adb shell pm path com.nousresearch.hermes
