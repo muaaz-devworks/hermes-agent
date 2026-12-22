@@ -11,7 +11,7 @@ jobs:
       - name: Verify published APK
         run: |
           curl -fsSL https://github.com/muaaz-devworks/hermes-agent/releases/download/android-latest/hermes-agent-android.apk -o hermes.apk
-          echo '5a5a80c31291b3c301afcdaf902996936db7784bdadee031eac665a3c96dcaf0  hermes.apk' | sha256sum -c -
+          echo 'b4bdc2d6bf6b3faf05cfbcb3849080c1a4632042bbf4523a084a954f74e19e4a  hermes.apk' | sha256sum -c -
       - name: Boot Google Play Android 14 and test Hermes
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
@@ -41,12 +41,17 @@ jobs:
           start=$SECONDS
           adb shell am start -W -n "$pkg/.MainActivity"
           adb forward tcp:19119 tcp:9119
-          for i in {1..150}; do
+          for i in {1..300}; do
             if curl -fs --max-time 3 http://localhost:19119/ -o page.html; then break; fi
             sleep 2
           done
           echo "Server check at $((SECONDS-start))s"
-          sleep 20
+          for i in {1..15}; do
+            sleep 4
+            adb shell uiautomator dump /sdcard/ui.xml || continue
+            if adb shell cat /sdcard/ui.xml | grep -q android.webkit.WebView; then break; fi
+          done
+          sleep 10
           adb shell uiautomator dump /sdcard/ui.xml
           adb shell cat /sdcard/ui.xml | grep -oE 'text="[^"]+"' | head -30 || true
           adb logcat -d | grep -Ei 'PlayProtect|VerifyApps|Finsky.*verif|AndroidRuntime.*FATAL|PyException|ModuleNotFoundError|Traceback' | tail -60 || true
@@ -62,6 +67,7 @@ jobs:
         if: always()
         timeout-minutes: 4
         run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell am start -W -a com.google.android.gms.security.settings.GOOGLE_PLAY_PROTECT || true
           sleep 5
           if adb shell dumpsys window | grep 'mCurrentFocus' | grep -q nousresearch; then
