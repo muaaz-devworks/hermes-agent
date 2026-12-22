@@ -1,0 +1,46 @@
+name: Hermes release emulator test
+on:
+  push:
+    branches: [test/android-v017-b8927518]
+permissions: {}
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify published APK
+        run: |
+          curl -fsSL https://github.com/muaaz-devworks/hermes-agent/releases/download/android-latest/hermes-agent-android.apk -o hermes.apk
+          echo 'b886d48f3938e472e6a36ab9d30ba7a9f031ced70a730fe43ffd5f81556d79df  hermes.apk' | sha256sum -c -
+      - name: Boot Google Play Android 14 and test Hermes
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chown "$USER" /dev/kvm
+          img='system-images;android-34;google_apis_playstore;x86_64'
+          sdkmanager "emulator" "$img" >/dev/null
+          echo no | avdmanager create avd -n hermes -k "$img" -d pixel_6
+          emulator -avd hermes -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >boot.log 2>&1 &
+          timeout 360 adb wait-for-device || { tail boot.log; exit 1; }
+          for i in {1..150}; do
+            if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
+            sleep 2
+          done
+          adb shell getprop ro.product.cpu.abilist
+          adb shell input keyevent 82
+          adb shell settings get global verifier_verify_adb_installs
+          adb install -g hermes.apk
+          pkg=com.nousresearch.hermes
+          adb shell am start -W -n "$pkg/.MainActivity"
+          adb forward tcp:19119 tcp:9119
+          for i in {1..60}; do
+            if curl -fs --max-time 3 http://localhost:19119/ -o page.html; then break; fi
+            sleep 2
+          done
+          sleep 15
+          adb shell uiautomator dump /sdcard/ui.xml
+          adb shell cat /sdcard/ui.xml | grep -oE 'text="[^"]+"' | head -30 || true
+          adb logcat -d | grep -Ei 'PlayProtect|VerifyApps|Finsky.*verif|AndroidRuntime.*FATAL|PyException|ModuleNotFoundError|Traceback' | tail -60 || true
+          adb shell pidof "$pkg"
+          curl -fsS --max-time 5 http://localhost:19119/ -o page.html
+          grep -i '<title' page.html
+          ! adb shell cat /sdcard/ui.xml | grep -qi 'Hermes failed to start'
