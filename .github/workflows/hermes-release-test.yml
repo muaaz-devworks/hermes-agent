@@ -25,6 +25,8 @@ jobs:
           find "$HOME" -name hermes.ini 2>/dev/null || true
           emulator -list-avds
           test -f "$ANDROID_AVD_HOME/hermes.ini"
+          adb start-server
+          test -f "$HOME/.android/adbkey.pub"
           emulator -avd hermes -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >boot.log 2>&1 &
           timeout 120 adb wait-for-device || { tail boot.log; exit 1; }
           for i in {1..150}; do
