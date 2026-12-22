@@ -111,6 +111,12 @@ jobs:
           NDK_TOOLCHAIN="${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64"
           export PYO3_CROSS_PYTHON_VERSION="3.13"
 
+          mkdir -p /tmp/chaquo-stdlib
+          curl -fsSL \
+            "https://maven-central.storage-download.googleapis.com/maven2/com/chaquo/python/target/3.13.16-0/target-3.13.16-0-stdlib.zip" \
+            -o "/tmp/chaquo-stdlib.zip"
+          unzip -q -o "/tmp/chaquo-stdlib.zip" -d "/tmp/chaquo-stdlib"
+
           build_for_abi() {
             local ABI="$1"
             local RUST_TARGET="$2"
@@ -128,6 +134,7 @@ jobs:
             LIB_DIR=$(dirname "$(find "$TARGET_DIR" -name 'libpython3.13.so' | head -n1)")
             local INC_DIR
             INC_DIR=$(dirname "$(find "$TARGET_DIR" -name 'Python.h' | head -n1)")
+            cp "/tmp/chaquo-stdlib/_sysconfigdata__android_${RUST_TARGET}.py" "$LIB_DIR/"
 
             export PYO3_CROSS_LIB_DIR="$LIB_DIR"
             export PYO3_CROSS_INCLUDE_DIR="$INC_DIR"
