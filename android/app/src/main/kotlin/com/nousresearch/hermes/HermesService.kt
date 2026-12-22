@@ -107,8 +107,9 @@ class HermesService : Service() {
             ).start()
 
             val targetUrl = "http://127.0.0.1:$port/"
-            val deadlineMs = System.currentTimeMillis() + 60_000L
-            while (System.currentTimeMillis() < deadlineMs) {
+            // Cold Python imports can exceed a minute under ARM translation.
+            val deadlineMs = android.os.SystemClock.elapsedRealtime() + 300_000L
+            while (android.os.SystemClock.elapsedRealtime() < deadlineMs) {
                 if (currentStatus == STATUS_ERROR) {
                     return
                 }
@@ -196,7 +197,7 @@ class HermesService : Service() {
         return try {
             val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 500
-                readTimeout = 500
+                readTimeout = 2_000
                 requestMethod = "GET"
             }
             val code = conn.responseCode
