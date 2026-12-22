@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HermesService.warmPython(applicationContext)
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0B0D12"))

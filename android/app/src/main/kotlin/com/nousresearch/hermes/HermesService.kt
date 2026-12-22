@@ -18,6 +18,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 
 class HermesService : Service() {
@@ -46,6 +47,25 @@ class HermesService : Service() {
         @Volatile
         var lastError: String? = null
             private set
+
+        // Share one interpreter initialization between the UI and service, even
+        // when Android restarts the service without creating the activity.
+        private var pythonInit: FutureTask<Unit>? = null
+
+        @Synchronized
+        fun warmPython(context: Context): FutureTask<Unit> {
+            pythonInit?.let { return it }
+            val app = context.applicationContext
+            val task = FutureTask<Unit> {
+                if (!Python.isStarted()) {
+                    Python.start(AndroidPlatform(app))
+                }
+                Unit
+            }
+            pythonInit = task
+            Thread(task, "hermes-python-init").start()
+            return task
+        }
 
         private val started = AtomicBoolean(false)
     }
@@ -79,11 +99,9 @@ class HermesService : Service() {
     private fun bootPythonServer() {
         updateState(STATUS_STARTING, null, null)
         try {
-            if (!Python.isStarted()) {
-                Python.start(AndroidPlatform(this))
-            }
-
+            val init = warmPython(applicationContext)
             val webDistDir = extractWebAssets()
+            init.get()
             val port = findAvailablePort(9119)
             val dataDir = File(filesDir, "hermes_data").apply { mkdirs() }
 

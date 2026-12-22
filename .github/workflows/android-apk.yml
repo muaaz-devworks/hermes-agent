@@ -100,12 +100,15 @@ jobs:
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
+      - name: Normalize architecture list for Actions cache
+        run: echo "ABI_CACHE_KEY=${ABIS//,/-}" >> "$GITHUB_ENV"
+
       - name: Cache cross-compiled Android Python wheels
         id: wheel-cache
         uses: actions/cache@v4
         with:
           path: android/app/wheels
-          key: android-wheels-cp313-${{ env.ABIS }}-${{ hashFiles('android/app/requirements-android.txt') }}
+          key: android-wheels-cp313-${{ env.ABI_CACHE_KEY }}-${{ hashFiles('android/app/requirements-android.txt') }}
 
       - name: Cross-compile Rust Python wheels (pydantic-core, jiter)
         if: steps.wheel-cache.outputs.cache-hit != 'true'
