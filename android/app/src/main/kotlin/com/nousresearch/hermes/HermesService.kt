@@ -87,7 +87,7 @@ class HermesService : Service() {
             val port = findAvailablePort(9119)
             val dataDir = File(filesDir, "hermes_data").apply { mkdirs() }
 
-            Thread(
+            val serverThread = Thread(
                 {
                     try {
                         val py = Python.getInstance()
@@ -104,28 +104,27 @@ class HermesService : Service() {
                     }
                 },
                 "hermes-uvicorn"
-            ).start()
+            )
+            serverThread.start()
 
             val targetUrl = "http://127.0.0.1:$port/"
-            // Cold Python imports can exceed a minute under ARM translation.
-            val deadlineMs = android.os.SystemClock.elapsedRealtime() + 300_000L
-            while (android.os.SystemClock.elapsedRealtime() < deadlineMs) {
-                if (currentStatus == STATUS_ERROR) {
-                    return
-                }
+            // A slow cold start is not a failure. Keep probing until ready or stopped.
+            var attempts = 0
+            while (serverThread.isAlive && currentStatus == STATUS_STARTING) {
                 if (isServerResponding(targetUrl)) {
                     updateNotification("Hermes Agent is running locally")
                     updateState(STATUS_READY, targetUrl, null)
                     return
                 }
-                Thread.sleep(250)
+                attempts++
+                if (attempts == 30) {
+                    updateNotification("Hermes is still starting locally")
+                }
+                Thread.sleep(if (attempts < 30) 250L else 1000L)
             }
-
-            updateState(
-                STATUS_ERROR,
-                null,
-                "Timed out waiting for local Hermes server on $targetUrl"
-            )
+            if (currentStatus == STATUS_STARTING) {
+                updateState(STATUS_ERROR, null, "Local Hermes server exited before startup completed")
+            }
         } catch (t: Throwable) {
             updateState(STATUS_ERROR, null, t.stackTraceToString())
         }
