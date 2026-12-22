@@ -8,10 +8,22 @@ on:
         required: false
         default: arm64-v8a
         type: string
+  schedule:
+    - cron: '0 3 * * *'
   push:
     branches: [main]
     paths:
       - 'android/**'
+      - 'web/**'
+      - 'hermes_cli/**'
+      - 'agent/**'
+      - 'gateway/**'
+      - 'cron/**'
+      - 'tools/**'
+      - 'providers/**'
+      - 'plugins/**'
+      - '*.py'
+      - 'pyproject.toml'
       - '.github/workflows/android-apk.yml'
 
 permissions:
@@ -39,8 +51,8 @@ jobs:
       - name: Read pinned Node and pnpm versions
         id: toolchain
         run: |
-          NODE_VER=$(cat .nvmrc 2>/dev/null || echo "22")
-          PNPM_VER=$(node -e "console.log(require('./pm/lock.json').packages.pnpm.version)" 2>/dev/null || echo "10")
+          NODE_VER=$(cat .nvmrc 2>/dev/null || echo "26")
+          PNPM_VER=$(node -e "console.log(require('./pm/lock.json').packages.pnpm.version)" 2>/dev/null || echo "12.15.0")
           echo "node_version=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
           echo "pnpm_version=$PNPM_VER" >> "$GITHUB_OUTPUT"
 
@@ -98,7 +110,7 @@ jobs:
       - name: Cross-compile Rust Python wheels (pydantic-core, jiter)
         if: steps.wheel-cache.outputs.cache-hit != 'true'
         run: |
-          python -m pip install --upgrade pip maturin wheel packaging
+          python -m pip install --upgrade pip maturin wheel packaging typing_extensions
           mkdir -p android/app/wheels /tmp/sdist-src
 
           PYDANTIC_CORE_VER=$(grep -E '^pydantic-core==' android/app/requirements-android.txt | cut -d= -f3)
@@ -197,16 +209,37 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Android Debug APK
+      - name: Build signed Android APK (preserves app data across updates)
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle assembleDebug \
-            --no-daemon \
-            -PhermesAbi="${{ env.ABIS }}" \
-            -Pchaquopy.buildPython="$(which python3.13)"
-
-      - name: Prepare direct APK filename
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk hermes-agent-android.apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/hermes-release.p12
+            DETECTED_ALIAS=$(keytool -list -keystore /tmp/hermes-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
+            export HERMES_KEYSTORE_PATH="/tmp/hermes-release.p12"
+            export HERMES_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            export HERMES_KEY_ALIAS="${DETECTED_ALIAS:-$ANDROID_KEY_ALIAS}"
+            export HERMES_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            gradle assembleRelease \
+              --no-daemon \
+              -PhermesAbi="${{ env.ABIS }}" \
+              -PhermesVersionCode="${{ github.run_number }}" \
+              -PhermesVersionName="0.1.${{ github.run_number }}" \
+              -Pchaquopy.buildPython="$(which python3.13)"
+            cp app/build/outputs/apk/release/app-release.apk ../hermes-agent-android.apk
+          else
+            gradle assembleDebug \
+              --no-daemon \
+              -PhermesAbi="${{ env.ABIS }}" \
+              -PhermesVersionCode="${{ github.run_number }}" \
+              -PhermesVersionName="0.1.${{ github.run_number }}" \
+              -Pchaquopy.buildPython="$(which python3.13)"
+            cp app/build/outputs/apk/debug/app-debug.apk ../hermes-agent-android.apk
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -219,9 +252,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'android-latest' }}
-          name: Hermes Agent Android APK
+          name: Hermes Agent Android APK (v0.1.${{ github.run_number }})
           body: |
-            Direct on-device Android APK built from `${{ github.sha }}` (ABI: `${{ env.ABIS }}`).
-            Includes the embedded Python 3.13 Hermes runtime and built-in React Web Panel.
+            Direct on-device Android APK (`versionCode=${{ github.run_number }}`, commit `${{ github.sha }}`, ABI `${{ env.ABIS }}`).
+            Includes embedded Python 3.13 Hermes runtime and built-in React Web Panel.
+            Signed consistently so updates install in-place without removing your Hermes data.
           files: hermes-agent-android.apk
           make_latest: true

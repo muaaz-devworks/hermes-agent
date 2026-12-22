@@ -10,6 +10,11 @@ val hermesAbis: List<String> = (project.findProperty("hermesAbi") as String?)
     ?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a")
 
+val hermesVersionCode: Int =
+    (project.findProperty("hermesVersionCode") as String?)?.toIntOrNull() ?: 1
+val hermesVersionName: String =
+    (project.findProperty("hermesVersionName") as String?) ?: "0.1.0"
+
 android {
     namespace = "com.nousresearch.hermes"
     compileSdk = 35
@@ -18,17 +23,37 @@ android {
         applicationId = "com.nousresearch.hermes"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = hermesVersionCode
+        versionName = hermesVersionName
 
         ndk {
             abiFilters += hermesAbis
         }
     }
 
+    val ksPath = System.getenv("HERMES_KEYSTORE_PATH")
+    val ksPass = System.getenv("HERMES_KEYSTORE_PASSWORD")
+    val ksAlias = System.getenv("HERMES_KEY_ALIAS")
+    val ksKeyPass = System.getenv("HERMES_KEY_PASSWORD")
+
+    signingConfigs {
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                storeType = "PKCS12"
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass ?: ksPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -30,12 +30,23 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val RELEASE_API_URL =
+            "https://api.github.com/repos/muaaz-devworks/hermes-agent/releases/tags/android-latest"
+        private const val DIRECT_APK_URL =
+            "https://github.com/muaaz-devworks/hermes-agent/releases/latest/download/hermes-agent-android.apk"
+    }
 
     private lateinit var webView: WebView
     private lateinit var webContainer: LinearLayout
     private lateinit var panelUrlText: TextView
+    private lateinit var updateButton: Button
     private lateinit var statusOverlay: LinearLayout
     private lateinit var progressBar: ProgressBar
     private lateinit var statusTitle: TextView
@@ -78,6 +89,15 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        updateButton = Button(this).apply {
+            text = "Update"
+            visibility = View.GONE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setOnClickListener {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DIRECT_APK_URL)))
+            }
+        }
+
         val reloadButton = Button(this).apply {
             text = "Reload"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -99,6 +119,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#131822"))
             setPadding(24, 12, 16, 12)
             addView(panelUrlText)
+            addView(updateButton)
             addView(reloadButton)
             addView(browserButton)
         }
@@ -221,6 +242,7 @@ class MainActivity : AppCompatActivity() {
 
         requestNotificationsIfNeeded()
         startHermesService()
+        checkForAppUpdate()
     }
 
     override fun onStart() {
@@ -242,6 +264,34 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         unregisterReceiver(serviceReceiver)
         super.onStop()
+    }
+
+    private fun checkForAppUpdate() {
+        Thread({
+            try {
+                val currentCode = packageManager.getPackageInfo(packageName, 0).longVersionCode
+                val conn = (URL(RELEASE_API_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                }
+                if (conn.responseCode == 200) {
+                    val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                    val body = json.optString("body", "")
+                    val match = Regex("versionCode=(\\d+)").find(body)
+                    val remoteCode = match?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                    if (remoteCode > currentCode) {
+                        runOnUiThread {
+                            updateButton.text = "Update #$remoteCode"
+                            updateButton.visibility = View.VISIBLE
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Throwable) {
+                // Offline or rate-limited; skip update banner silently.
+            }
+        }, "hermes-update-check").start()
     }
 
     private fun applyServiceState(status: String, url: String?, error: String?) {
