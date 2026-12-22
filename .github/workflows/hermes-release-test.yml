@@ -18,9 +18,15 @@ jobs:
           sudo chown "$USER" /dev/kvm
           img='system-images;android-34;google_apis_playstore;x86_64'
           sdkmanager "emulator" "$img" >/dev/null
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n hermes -k "$img" -d pixel_6
+          find "$HOME" -name hermes.ini 2>/dev/null || true
+          emulator -list-avds
+          test -f "$ANDROID_AVD_HOME/hermes.ini"
           emulator -avd hermes -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >boot.log 2>&1 &
-          timeout 360 adb wait-for-device || { tail boot.log; exit 1; }
+          timeout 120 adb wait-for-device || { tail boot.log; exit 1; }
           for i in {1..150}; do
             if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
             sleep 2
@@ -28,7 +34,7 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
           adb shell input keyevent 82
           adb shell settings get global verifier_verify_adb_installs
-          adb install -g hermes.apk
+          timeout 120 adb install -g hermes.apk || { adb logcat -d | grep -Ei 'Finsky.*verif|VerifyApps|PlayProtect' | tail -30; exit 1; }
           pkg=com.nousresearch.hermes
           adb shell am start -W -n "$pkg/.MainActivity"
           adb forward tcp:19119 tcp:9119
