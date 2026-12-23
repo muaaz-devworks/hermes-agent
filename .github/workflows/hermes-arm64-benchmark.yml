@@ -8,9 +8,11 @@ jobs:
   native:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
+    env:
+      ANDROID_SERIAL: 127.0.0.1:18555
     steps:
       - name: Retrieve v0.1.11 from its original build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
           run-id: 51193022937
           name: hermes-agent-android
@@ -25,14 +27,14 @@ jobs:
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
           sudo apt-get update -qq
           sudo apt-get install -y -qq adb
-          docker run -d --name android --privileged -p 127.0.0.1:5555:5555 \
+          docker run -d --name android --privileged -p 127.0.0.1:18555:5555 \
             redroid/redroid@sha256:46478a567194aed24cd0877d4434a9e58b534d4aad30931eb21999a52f2ce131 \
             androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
           adb start-server
           for i in {1..50}; do
             sleep 3
-            adb connect 127.0.0.1:5555
+            adb connect "$ANDROID_SERIAL"
             if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
             if [ "$(docker inspect -f '{{.State.Running}}' android)" != true ]; then break; fi
           done
