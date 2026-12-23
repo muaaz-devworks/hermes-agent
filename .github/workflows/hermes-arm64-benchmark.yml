@@ -2,21 +2,84 @@ name: ARM64 Hermes benchmark
 on:
   push:
     branches: [test/arm64-cold-011]
-permissions: {}
+permissions:
+  actions: read
 jobs:
   native:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
-      - name: Check Android container support on native ARM
+      - name: Retrieve v0.1.11 from its original build
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 51193022937
+          name: hermes-agent-android
+          github-token: ${{ github.token }}
+      - name: Verify device architecture and APK identity
         run: |
-          uname -a
+          uname -m
           test "$(uname -m)" = aarch64
-          ls -d /usr/src/linux* || true
-          ls -l /dev/kvm /dev/*binder* || true
-          grep -Ei 'CONFIG_(ANDROID|ASHMEM|MODULE_SIG_FORCE|MEMFD|BINDER)' /boot/config-"$(uname -r)" || true
-          cat /sys/kernel/security/lockdown || true
-          modinfo binder_linux || true
-          apt-cache policy linux-modules-extra-$(uname -r) linux-headers-$(uname -r) adb
-          command -v adb || true
-          docker manifest inspect redroid/redroid:14.0.0_64only-latest | head -45
+          echo '36412100f05185692e799c8b2526c2c4e0d8427255a1487108d695771f04b357  hermes-agent-android.apk' | sha256sum -c -
+      - name: Boot Android 14 on ARM64
+        run: |
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb
+          docker run -d --name android --privileged -p 127.0.0.1:5555:5555 \
+            redroid/redroid@sha256:46478a567194aed24cd0877d4434a9e58b534d4aad30931eb21999a52f2ce131 \
+            androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
+          adb start-server
+          for i in {1..50}; do
+            sleep 3
+            adb connect 127.0.0.1:5555
+            if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' android)" != true ]; then break; fi
+          done
+          adb shell getprop sys.boot_completed | grep 1
+          adb shell getprop ro.build.version.release
+          adb shell getprop ro.product.cpu.abi | grep arm64-v8a
+          adb shell getprop ro.dalvik.vm.native.bridge
+          adb shell dumpsys webviewupdate | head -20
+          adb shell input keyevent 82
+          sleep 15
+      - name: Time first launch until the dashboard controls are visible
+        run: |
+          adb install -g hermes-agent-android.apk
+          pkg=com.nousresearch.hermes
+          adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi=|versionName=|versionCode='
+          adb shell dumpsys package "$pkg" | grep 'primaryCpuAbi=arm64-v8a'
+          adb forward tcp:19119 tcp:9119
+          adb logcat -c
+          start=$(date +%s%3N)
+          adb shell am start -W -n "$pkg/.MainActivity"
+          for i in {1..220}; do
+            if curl -fs --max-time 2 http://localhost:19119/ -o page.html && grep -q 'Hermes Agent' page.html; then break; fi
+            sleep 0.25
+          done
+          grep -i '<title' page.html
+          echo "Dashboard HTTP ms: $(($(date +%s%3N)-start))"
+          for i in {1..12}; do
+            adb exec-out uiautomator dump /dev/tty > ui.xml || continue
+            if grep -q 'android.webkit.WebView' ui.xml && grep -Eqi 'Open navigation|Help improve Hermes|Close navigation|New chat' ui.xml; then break; fi
+          done
+          elapsed=$(($(date +%s%3N)-start))
+          echo "Dashboard UI ms: $elapsed"
+          grep -oE 'text="[^"]+"' ui.xml | head -20 || true
+          adb shell pidof "$pkg"
+          curl -fsS --max-time 5 http://localhost:19119/ -o page.html
+          grep -qi 'Reload' ui.xml
+          grep -q 'android.webkit.WebView' ui.xml
+          grep -Eqi 'Open navigation|Help improve Hermes|Close navigation|New chat' ui.xml
+          if grep -qi 'Hermes failed to start' ui.xml; then exit 1; fi
+          if adb logcat -d | grep -E 'PyException|ModuleNotFoundError|AndroidRuntime.*FATAL EXCEPTION'; then exit 1; fi
+          test "$elapsed" -lt 30000
+      - name: Collect Android diagnostics
+        if: failure()
+        run: |
+          docker logs android 2>&1 | tail -15 || true
+          adb shell dumpsys window | grep mCurrentFocus || true
+          adb logcat -d | grep -Ei 'AndroidRuntime|HermesService|chaquopy|WebViewFactory|NO_MATCHING_ABIS' | tail -45 || true
+      - name: Stop Android
+        if: always()
+        run: docker stop -t 5 android || true
