@@ -1,0 +1,22 @@
+name: ARM64 Hermes benchmark
+on:
+  push:
+    branches: [test/arm64-cold-011]
+permissions: {}
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check Android container support on native ARM
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          ls -d /usr/src/linux* || true
+          ls -l /dev/kvm /dev/*binder* || true
+          grep -Ei 'CONFIG_(ANDROID|ASHMEM|MODULE_SIG_FORCE|MEMFD|BINDER)' /boot/config-"$(uname -r)" || true
+          cat /sys/kernel/security/lockdown || true
+          modinfo binder_linux || true
+          apt-cache policy linux-modules-extra-$(uname -r) linux-headers-$(uname -r) adb
+          command -v adb || true
+          docker manifest inspect redroid/redroid:14.0.0_64only-latest | head -45
